@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Painel Executivo SEDUC</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <style>
+    .tab-active { border-bottom: 3px solid #1e40af; color: #1e40af; font-weight: 700; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans">
+
+  <!-- Cabeçalho Institucional -->
+  <header class="bg-blue-900 text-white shadow-md px-6 py-4 flex flex-wrap justify-between items-center">
+    <div>
+      <h1 class="text-xl font-bold tracking-tight">SEDUC • Central de Inteligência e Gestão</h1>
+      <p class="text-xs text-blue-200">Painel Integrado de Alunos, Servidores, Estagiários, Avaliações, Editais e Contatos</p>
+    </div>
+    <div id="userBadge" class="text-xs bg-blue-800 px-3 py-1.5 rounded-full border border-blue-700">
+      Acesso não autenticado
+    </div>
+    <button id="authorizeButton" class="mt-2 sm:mt-0 px-3 py-1.5 rounded-lg bg-white text-blue-900 text-xs font-semibold">
+      Entrar com conta institucional
+    </button>
+  </header>
+
+  <!-- Navegação por Planilha (1 Aba por Planilha) -->
+  <nav class="bg-white border-b border-slate-200 px-6 flex gap-6 overflow-x-auto text-sm">
+    <button onclick="switchTab('alunos')" id="tab-alunos" class="py-3.5 tab-active whitespace-nowrap">1. Alunos e Turmas</button>
+    <button onclick="switchTab('servidores')" id="tab-servidores" class="py-3.5 text-slate-600 hover:text-blue-800 whitespace-nowrap">2. Servidores SEDUC</button>
+    <button onclick="switchTab('estagiarios')" id="tab-estagiarios" class="py-3.5 text-slate-600 hover:text-blue-800 whitespace-nowrap">3. Estagiários</button>
+    <button onclick="switchTab('editais')" id="tab-editais" class="py-3.5 text-slate-600 hover:text-blue-800 whitespace-nowrap">4. Editais 2026</button>
+    <button onclick="switchTab('unidades')" id="tab-unidades" class="py-3.5 text-slate-600 hover:text-blue-800 whitespace-nowrap">5. Escolas e Diretoras</button>
+    <button onclick="switchTab('contatos')" id="tab-contatos" class="py-3.5 text-slate-600 hover:text-blue-800 whitespace-nowrap">6. Contatos SEDUC</button>
+  </nav>
+
+  <main class="max-w-7xl mx-auto p-6">
+    <p id="dataStatus" class="mb-4 text-sm text-slate-600" role="status">
+      Entre com sua conta institucional para carregar os dados.
+    </p>
+    <!-- Barra de Ações e Busca -->
+    <div class="flex flex-wrap justify-between items-center gap-4 mb-6">
+      <h2 id="sectionTitle" class="text-2xl font-bold text-slate-800">Planilha Mensal — Número de Alunos 2026</h2>
+      <div class="flex gap-2">
+        <input type="text" id="globalSearch" onkeyup="renderCurrentTab()" placeholder="Pesquisar por nome, unidade, cargo..." class="px-3 py-2 border border-slate-300 rounded-lg text-sm w-64 focus:outline-none focus:border-blue-600">
+        <button onclick="clearFilters()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-sm font-medium">Limpar Filtros</button>
+      </div>
+    </div>
+
+    <!-- Painel de Filtros -->
+    <section id="filtersContainer" class="bg-white p-5 rounded-xl shadow-sm border border-slate-200 mb-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"></section>
+
+    <!-- Cartões de Métricas (KPIs) -->
+    <section id="kpiContainer" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6"></section>
+
+    <!-- Área de Gráficos -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+      <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
+        <h3 id="chart1Title" class="text-sm font-bold text-slate-600 uppercase mb-3">Distribuição Principal</h3>
+        <canvas id="chart1" height="140"></canvas>
+      </div>
+      <div class="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
+        <h3 id="chart2Title" class="text-sm font-bold text-slate-600 uppercase mb-3">Detalhamento Secundário</h3>
+        <canvas id="chart2" height="140"></canvas>
+      </div>
+    </section>
+
+    <!-- Tabela Detalhada de Resultados -->
+    <section class="bg-white rounded-xl shadow-sm border border-slate-200 overflow-hidden">
+      <div class="px-5 py-3 bg-slate-100 border-b border-slate-200 flex justify-between items-center">
+        <span class="text-sm font-bold text-slate-700">Registros Filtrados (<span id="rowCount">0</span>)</span>
+      </div>
+      <div class="overflow-x-auto max-h-96">
+        <table class="w-full text-left border-collapse text-sm" id="dataTable"></table>
+      </div>
+    </section>
+  </main>
+
+  <script type="module">
+    import { loadDashboardData } from './BaseDeDados.js';
+
+    // Configure um OAuth Client ID do tipo Aplicativo da Web no Google Cloud.
+    const GOOGLE_OAUTH_CLIENT_ID = '64923297243-f5dkr8ol704aetsu7t6diujc7gel32ss.apps.googleusercontent.com';
+    const ALLOWED_EMAIL_DOMAIN = '@seduc.varginha.mg.gov.br';
+    let DB = {};
+    let accessToken = '';
+    let signedInEmail = '';
+    const loadedTabs = new Set();
+    const loadingTabs = new Map();
+    let currentTab = 'alunos';
+    let activeFilters = {}; // { campo: Set([valores]) }
+    let chart1Instance = null, chart2Instance = null;
+
+    const TAB_CONFIG = {
+      alunos: {
+        title: 'Planilha Mensal — Número de Alunos e Turmas (2026)',
+        filters: [
+          { key: 'mes', label: '1º Passo: Mês de Referência' },
+          { key: 'serie', label: '2º Passo: Etapa / Série / Ano (Clique em "2º ano" para ver toda a rede)' },
+          { key: 'turno', label: '3º Passo: Turno (Combine com a série acima, ex: "Matutino")' },
+          { key: 'unidade', label: '4º Passo: Unidade Escolar / CEMEI' }
+        ]
+      },
+      servidores: {
+        title: 'Cadastro Geral de Servidores SEDUC (Ativos, Desligados e Lotações)',
+        filters: [
+          { key: 'GRUPO', label: '1º Passo: Situação na Planilha (Abas)' },
+          { key: 'SITUAÇÃO FUNCIONAL', label: '2º Passo: Status Funcional' },
+          { key: 'MUNICIPIO', label: '3º Passo: Cidade de Residência' },
+          { key: 'BAIRRO ', label: '4º Passo: Bairro de Residência' },
+          { key: 'CARGO', label: '5º Passo: Cargo / Matéria Lecionada' },
+          { key: 'TIPO DE VÍNCULO', label: '6º Passo: Vínculo' },
+          { key: 'ESCOLARIDADE', label: '7º Passo: Escolaridade' },
+          { key: 'LOTAÇÃO', label: '8º Passo: Unidade de Lotação' }
+        ]
+      },
+      estagiarios: {
+        title: 'Controle de Estagiários SEDUC',
+        filters: [
+          { key: 'Área', label: '1º Passo: Área / Curso' },
+          { key: 'Faculdade', label: '2º Passo: Instituição de Ensino' },
+          { key: 'Turno', label: '3º Passo: Turno' },
+          { key: 'Local de Estágio', label: '4º Passo: Unidade de Estágio' }
+        ]
+      },
+      editais: {
+        title: 'Controle de Editais de Contratação 2026',
+        filters: [
+          { key: 'N° Edital', label: '1º Passo: Número do Edital' },
+          { key: 'Cargos', label: '2º Passo: Cargo' }
+        ]
+      },
+      unidades: {
+        title: 'CEMEIs, Escolas Municipais e Diretoras (2026)',
+        filters: [
+          { key: 'INFORMAÇÕES DA UNIDADE/SEGMENTOS DE ENSINO', label: '1º Passo: Segmento de Ensino' },
+          { key: 'INFORMAÇÕES DA UNIDADE/NOME DA UNIDADE', label: '2º Passo: Unidade Escolar' }
+        ]
+      },
+      contatos: {
+        title: 'Contatos SEDUC e Órgãos Úteis',
+        filters: [
+          { key: 'ORIGEM', label: '1º Passo: Aba de Origem' },
+          { key: 'SETOR/DEPARTAMENTO', label: '2º Passo: Setor / Departamento' }
+        ]
+      }
+    };
+
+    function switchTab(tab) {
+      currentTab = tab;
+      activeFilters = tab === 'alunos' ? { mes: new Set(['NOVEMBRO']) } : {};
+      document.getElementById('globalSearch').value = '';
+      document.querySelectorAll('nav button').forEach(b => b.classList.remove('tab-active', 'text-blue-800'));
+      document.getElementById('tab-' + tab).classList.add('tab-active');
+      renderCurrentTab();
+      if (accessToken) ensureTabLoaded(tab);
+    }
+
+    function setFilter(key, val) {
+      if (val) activeFilters[key] = new Set([val]);
+      else delete activeFilters[key];
+      renderCurrentTab();
+    }
+
+    function clearFilters() {
+      activeFilters = currentTab === 'alunos' ? { mes: new Set(['NOVEMBRO']) } : {};
+      document.getElementById('globalSearch').value = '';
+      renderCurrentTab();
+    }
+
+    function renderCurrentTab() {
+      const cfg = TAB_CONFIG[currentTab];
+      document.getElementById('sectionTitle').innerText = cfg.title;
+      const rawData = DB[currentTab] || [];
+      const search = document.getElementById('globalSearch').value.toLowerCase();
+
+      // 1. Filtra registros
+      const filtered = rawData.filter(row => {
+        for (const [k, setVals] of Object.entries(activeFilters)) {
+          if (!setVals.has(String(row[k] || '').trim())) return false;
+        }
+        if (search && !Object.values(row).join(' ').toLowerCase().includes(search)) return false;
+        return true;
+      });
+
+      // 2. Renderiza os filtros como listas suspensas
+      const fContainer = document.getElementById('filtersContainer');
+      fContainer.innerHTML = cfg.filters.map((f, index) => {
+        const uniqueVals = [...new Set(rawData.map(r => String(r[f.key] || '').trim()).filter(Boolean))];
+        const selectedSet = activeFilters[f.key] || new Set();
+        const selectedValue = selectedSet.values().next().value || '';
+        const optionsHtml = uniqueVals.map(value => {
+          const selected = selectedValue === value ? ' selected' : '';
+          return `<option value="${escapeHtml(value)}"${selected}>${escapeHtml(value)}</option>`;
+        }).join('');
+        return `<div>
+          <label for="filter-${index}" class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">${escapeHtml(f.label)}</label>
+          <select id="filter-${index}" data-filter-key="${escapeHtml(f.key)}" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm text-slate-700 focus:outline-none focus:border-blue-600">
+            <option value=""${selectedValue ? '' : ' selected'}>Todos</option>
+            ${optionsHtml}
+          </select>
+        </div>`;
+      }).join('');
+
+      // 3. Renderiza KPIs e Gráficos conforme a aba
+      renderKPIsAndCharts(filtered);
+
+      // 4. Renderiza Tabela
+      document.getElementById('rowCount').innerText = filtered.length;
+      const table = document.getElementById('dataTable');
+      if (filtered.length === 0) {
+        table.innerHTML = '<tr><td class="p-6 text-center text-slate-500">Nenhum registro encontrado para esta combinação de filtros.</td></tr>';
+        return;
+      }
+      const cols = Object.keys(filtered[0]);
+      table.innerHTML = `
+        <thead class="bg-slate-50 sticky top-0 border-b border-slate-200">
+          <tr>${cols.map(c => `<th class="px-4 py-2.5 font-semibold text-slate-600">${escapeHtml(c)}</th>`).join('')}</tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          ${filtered.slice(0, 200).map(r => `<tr class="hover:bg-blue-50/50">${cols.map(c => `<td class="px-4 py-2 text-slate-700">${escapeHtml(r[c] ?? '')}</td>`).join('')}</tr>`).join('')}
+        </tbody>`;
+    }
+
+    function escapeHtml(value) {
+      return String(value).replace(/[&<>"']/g, character => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#39;'
+      })[character]);
+    }
+
+    function setStatus(message, isError = false) {
+      const status = document.getElementById('dataStatus');
+      status.textContent = message;
+      status.className = `mb-4 text-sm ${isError ? 'text-red-700' : 'text-slate-600'}`;
+    }
+
+    function ensureTabLoaded(tab) {
+      if (loadedTabs.has(tab)) return Promise.resolve();
+      if (loadingTabs.has(tab)) return loadingTabs.get(tab);
+
+      setStatus(`Carregando dados de ${TAB_CONFIG[tab].title}...`);
+      const loading = loadDashboardData(tab, accessToken)
+        .then(data => {
+          Object.assign(DB, data);
+          loadedTabs.add(tab);
+          if (currentTab === tab) {
+            setStatus('');
+            renderCurrentTab();
+          }
+        })
+        .catch(error => {
+          if (currentTab === tab) {
+            setStatus(`Não foi possível carregar os dados: ${error.message}`, true);
+          }
+        })
+        .finally(() => loadingTabs.delete(tab));
+      loadingTabs.set(tab, loading);
+      return loading;
+    }
+
+    function requestGoogleAccessToken() {
+      return new Promise((resolve, reject) => {
+        if (!window.google?.accounts?.oauth2) {
+          reject(new Error('O serviço de autenticação do Google não carregou. Atualize a página e tente novamente.'));
+          return;
+        }
+        const tokenClient = window.google.accounts.oauth2.initTokenClient({
+          client_id: GOOGLE_OAUTH_CLIENT_ID,
+          scope: 'openid email https://www.googleapis.com/auth/spreadsheets.readonly',
+          callback: response => {
+            if (response.error) {
+              reject(new Error(response.error_description || response.error));
+            } else {
+              resolve(response.access_token);
+            }
+          },
+          error_callback: error => reject(new Error(error.message || 'Falha ao autenticar com o Google.'))
+        });
+        tokenClient.requestAccessToken({ prompt: signedInEmail ? 'select_account' : '' });
+      });
+    }
+
+    async function signInAndLoad() {
+      const button = document.getElementById('authorizeButton');
+      button.disabled = true;
+      button.textContent = 'Autenticando...';
+      try {
+        if (GOOGLE_OAUTH_CLIENT_ID.startsWith('YOUR_')) {
+          throw new Error('Configure GOOGLE_OAUTH_CLIENT_ID no index.html antes de usar o painel.');
+        }
+        accessToken = await requestGoogleAccessToken();
+        const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        if (!response.ok) throw new Error(`Não foi possível validar a conta Google (HTTP ${response.status}).`);
+        const user = await response.json();
+        const email = String(user.email || '').toLowerCase();
+        if (!user.email_verified || !email.endsWith(ALLOWED_EMAIL_DOMAIN)) {
+          accessToken = '';
+          DB = {};
+          loadedTabs.clear();
+          signedInEmail = '';
+          document.getElementById('userBadge').textContent = 'Acesso não autenticado';
+          renderCurrentTab();
+          throw new Error(`Acesso restrito a contas ${ALLOWED_EMAIL_DOMAIN}.`);
+        }
+
+        if (signedInEmail && signedInEmail !== email) {
+          DB = {};
+          loadedTabs.clear();
+        }
+        signedInEmail = email;
+        document.getElementById('userBadge').textContent = `Logado: ${email}`;
+        button.textContent = 'Atualizar dados';
+        setStatus('Autenticado. Os dados serão carregados sob demanda ao abrir cada aba.');
+        loadedTabs.delete(currentTab);
+        delete DB[currentTab];
+        await ensureTabLoaded(currentTab);
+      } catch (error) {
+        setStatus(error.message, true);
+        button.textContent = 'Tentar novamente';
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    document.getElementById('authorizeButton').addEventListener('click', signInAndLoad);
+    document.getElementById('filtersContainer').addEventListener('change', event => {
+      const select = event.target.closest('select[data-filter-key]');
+      if (select) setFilter(select.dataset.filterKey, select.value);
+    });
+
+    window.switchTab = switchTab;
+    window.setFilter = setFilter;
+    window.clearFilters = clearFilters;
+    window.renderCurrentTab = renderCurrentTab;
+
+    // Pré-seleciona o mês mais recente para evitar somar os 12 meses.
+    activeFilters.mes = new Set(['NOVEMBRO']);
+    renderCurrentTab();
+
+    function renderKPIsAndCharts(rows) {
+      const kpiBox = document.getElementById('kpiContainer');
+      if (currentTab === 'alunos') {
+        const totAlunos = rows.reduce((s, r) => s + (Number(r.alunos) || 0), 0);
+        const totTurmas = rows.reduce((s, r) => s + (Number(r.turmas) || 0), 0);
+        const media = totTurmas ? (totAlunos / totTurmas).toFixed(1) : 0;
+        const unidades = new Set(rows.map(r => r.unidade)).size;
+        kpiBox.innerHTML = makeKpi('Total de Alunos', totAlunos.toLocaleString('pt-BR'), 'blue')
+          + makeKpi('Total de Turmas', totTurmas.toLocaleString('pt-BR'), 'indigo')
+          + makeKpi('Média Alunos/Turma', media, 'emerald')
+          + makeKpi('Unidades Atendidas', unidades, 'amber');
+        updateChart('chart1', 'Alunos por Série / Etapa', groupSum(rows, 'serie', 'alunos'), 'bar');
+        updateChart('chart2', 'Alunos por Turno', groupSum(rows, 'turno', 'alunos'), 'doughnut');
+      } else if (currentTab === 'servidores') {
+        const ativos = rows.filter(r => r.GRUPO === 'Ativos').length;
+        const desligados = rows.filter(r => r.GRUPO === 'Desligados').length;
+        const efetivos = rows.filter(r => (r['TIPO DE VÍNCULO'] || '').includes('EFETIVO')).length;
+        const contratos = rows.filter(r => (r['TIPO DE VÍNCULO'] || '').includes('CONTRATO')).length;
+        kpiBox.innerHTML = makeKpi('Total Filtrado', rows.length, 'blue')
+          + makeKpi('Ativos / Licença', ativos, 'emerald')
+          + makeKpi('Efetivos', efetivos, 'indigo')
+          + makeKpi('Contratos / Desligados', `${contratos} / ${desligados}`, 'amber');
+        updateChart('chart1', 'Top 10 Cargos / Matérias', groupCount(rows, 'CARGO', 10), 'bar');
+        updateChart('chart2', 'Servidores por Município', groupCount(rows, 'MUNICIPIO', 8), 'doughnut');
+      } else {
+        kpiBox.innerHTML = makeKpi('Registros Filtrados', rows.length, 'blue');
+      }
+    }
+
+    function makeKpi(label, val, color) {
+      return `<div class="bg-white p-4 rounded-xl shadow-sm border-l-4 border-${color}-600">
+        <div class="text-xs font-semibold text-slate-500 uppercase">${label}</div>
+        <div class="text-2xl font-bold text-slate-800 mt-1">${val}</div>
+      </div>`;
+    }
+
+    function groupSum(arr, key, valKey) {
+      const map = {};
+      arr.forEach(r => { const k = r[key] || 'N/I'; map[k] = (map[k] || 0) + (Number(r[valKey]) || 0); });
+      return Object.entries(map).sort((a,b) => b[1]-a[1]).slice(0, 12);
+    }
+
+    function groupCount(arr, key, limit = 10) {
+      const map = {};
+      arr.forEach(r => { const k = r[key] || 'N/I'; map[k] = (map[k] || 0) + 1; });
+      return Object.entries(map).sort((a,b) => b[1]-a[1]).slice(0, limit);
+    }
+
+    function updateChart(canvasId, title, entries, type) {
+      document.getElementById(canvasId + 'Title').innerText = title;
+      const ctx = document.getElementById(canvasId).getContext('2d');
+      if (canvasId === 'chart1' && chart1Instance) chart1Instance.destroy();
+      if (canvasId === 'chart2' && chart2Instance) chart2Instance.destroy();
+      const inst = new Chart(ctx, {
+        type,
+        data: {
+          labels: entries.map(e => e[0]),
+          datasets: [{
+            label: 'Quantidade',
+            data: entries.map(e => e[1]),
+            backgroundColor: ['#1e40af','#2563eb','#3b82f6','#0ea5e9','#10b981','#f59e0b','#6366f1','#8b5cf6','#ec4899','#64748b']
+          }]
+        },
+        options: { responsive: true, plugins: { legend: { display: type !== 'bar' } } }
+      });
+      if (canvasId === 'chart1') chart1Instance = inst; else chart2Instance = inst;
+    }
+  </script>
+</body>
+</html>
