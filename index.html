@@ -8,6 +8,9 @@
   <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     .tab-active { border-bottom: 3px solid #1e40af; color: #1e40af; font-weight: 700; }
+    .dashboard-loader { display: none; }
+    .dashboard-loader.is-visible { display: flex; align-items: center; justify-content: center; }
+    #loginScreen[hidden], #dashboardApp[hidden], #authorizeButton[hidden] { display: none !important; }
   </style>
 </head>
 <body class="bg-slate-50 text-slate-800 font-sans">
@@ -21,11 +24,29 @@
     <div id="userBadge" class="text-xs bg-blue-800 px-3 py-1.5 rounded-full border border-blue-700">
       Acesso não autenticado
     </div>
-    <button id="authorizeButton" class="mt-2 sm:mt-0 px-3 py-1.5 rounded-lg bg-white text-blue-900 text-xs font-semibold">
-      Entrar com conta institucional
+    <button id="authorizeButton" hidden class="mt-2 sm:mt-0 px-3 py-1.5 rounded-lg bg-white text-blue-900 text-xs font-semibold">
+      Atualizar dados
     </button>
   </header>
 
+  <section id="loginScreen" class="min-h-[calc(100vh-5rem)] flex items-center justify-center p-6">
+    <div class="w-full max-w-md rounded-2xl bg-white p-8 text-center shadow-lg border border-slate-200">
+      <div class="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-blue-100 text-blue-800">
+        <svg class="h-7 w-7" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-7a2 2 0 00-2-2H6a2 2 0 00-2 2v7a2 2 0 002 2zm10-11V7a4 4 0 00-8 0v4h8z"></path>
+        </svg>
+      </div>
+      <h2 class="text-xl font-bold text-slate-800">Acesso institucional</h2>
+      <p class="mt-2 text-sm text-slate-600">Entre com sua conta Google institucional para acessar o Painel de Inteligência SEDUC.</p>
+      <p id="loginMessage" class="mt-4 text-sm text-red-700" role="status" aria-live="polite"></p>
+      <button id="loginButton" class="mt-5 w-full rounded-lg bg-blue-800 px-4 py-3 font-semibold text-white hover:bg-blue-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2">
+        Entrar com conta institucional
+      </button>
+      <p class="mt-4 text-xs text-slate-500">Acesso permitido somente para contas @seduc.varginha.mg.gov.br</p>
+    </div>
+  </section>
+
+  <div id="dashboardApp" hidden>
   <!-- Navegação por Planilha (1 Aba por Planilha) -->
   <nav class="bg-white border-b border-slate-200 px-6 flex gap-6 overflow-x-auto text-sm">
     <button onclick="switchTab('alunos')" id="tab-alunos" class="py-3.5 tab-active whitespace-nowrap">1. Alunos e Turmas</button>
@@ -37,6 +58,15 @@
   </nav>
 
   <main class="max-w-7xl mx-auto p-6">
+    <div id="dashboardLoader" class="dashboard-loader fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm" role="status" aria-live="polite" aria-hidden="true">
+      <div class="flex flex-col items-center gap-3 rounded-xl bg-white px-8 py-6 shadow-xl">
+        <svg class="h-10 w-10 animate-spin text-blue-700" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+        </svg>
+        <span id="dashboardLoaderMessage" class="text-sm font-medium text-slate-700">Carregando dados...</span>
+      </div>
+    </div>
     <p id="dataStatus" class="mb-4 text-sm text-slate-600" role="status">
       Entre com sua conta institucional para carregar os dados.
     </p>
@@ -77,6 +107,7 @@
       </div>
     </section>
   </main>
+  </div>
 
   <script type="module">
     import { loadDashboardData } from './BaseDeDados.js';
@@ -156,6 +187,7 @@
       document.getElementById('tab-' + tab).classList.add('tab-active');
       renderCurrentTab();
       if (accessToken) ensureTabLoaded(tab);
+      else setDashboardLoading(false);
     }
 
     function setFilter(key, val) {
@@ -240,22 +272,41 @@
       status.className = `mb-4 text-sm ${isError ? 'text-red-700' : 'text-slate-600'}`;
     }
 
+    function setDashboardLoading(isLoading) {
+      const loader = document.getElementById('dashboardLoader');
+      loader.classList.toggle('is-visible', isLoading);
+      loader.setAttribute('aria-hidden', String(!isLoading));
+      if (isLoading) {
+        document.getElementById('dashboardLoaderMessage').textContent =
+          `Carregando dados de ${TAB_CONFIG[currentTab].title}...`;
+      }
+    }
+
     function ensureTabLoaded(tab) {
-      if (loadedTabs.has(tab)) return Promise.resolve();
-      if (loadingTabs.has(tab)) return loadingTabs.get(tab);
+      if (loadedTabs.has(tab)) {
+        if (currentTab === tab) setDashboardLoading(false);
+        return Promise.resolve();
+      }
+      if (loadingTabs.has(tab)) {
+        if (currentTab === tab) setDashboardLoading(true);
+        return loadingTabs.get(tab);
+      }
 
       setStatus(`Carregando dados de ${TAB_CONFIG[tab].title}...`);
+      if (currentTab === tab) setDashboardLoading(true);
       const loading = loadDashboardData(tab, accessToken)
         .then(data => {
           Object.assign(DB, data);
           loadedTabs.add(tab);
           if (currentTab === tab) {
+            setDashboardLoading(false);
             setStatus('');
             renderCurrentTab();
           }
         })
         .catch(error => {
           if (currentTab === tab) {
+            setDashboardLoading(false);
             setStatus(`Não foi possível carregar os dados: ${error.message}`, true);
           }
         })
@@ -286,10 +337,12 @@
       });
     }
 
-    async function signInAndLoad() {
-      const button = document.getElementById('authorizeButton');
+    async function signInAndLoad(event) {
+      const button = event.currentTarget;
       button.disabled = true;
       button.textContent = 'Autenticando...';
+      const loginMessage = document.getElementById('loginMessage');
+      loginMessage.textContent = '';
       try {
         if (GOOGLE_OAUTH_CLIENT_ID.startsWith('YOUR_')) {
           throw new Error('Configure GOOGLE_OAUTH_CLIENT_ID no index.html antes de usar o painel.');
@@ -317,19 +370,25 @@
         }
         signedInEmail = email;
         document.getElementById('userBadge').textContent = `Logado: ${email}`;
-        button.textContent = 'Atualizar dados';
+        document.getElementById('loginScreen').hidden = true;
+        document.getElementById('dashboardApp').hidden = false;
+        const headerButton = document.getElementById('authorizeButton');
+        headerButton.hidden = false;
+        headerButton.textContent = 'Atualizar dados';
         setStatus('Autenticado. Os dados serão carregados sob demanda ao abrir cada aba.');
         loadedTabs.delete(currentTab);
         delete DB[currentTab];
         await ensureTabLoaded(currentTab);
       } catch (error) {
         setStatus(error.message, true);
-        button.textContent = 'Tentar novamente';
+        loginMessage.textContent = error.message;
+        button.textContent = button.id === 'loginButton' ? 'Tentar novamente' : 'Atualizar dados';
       } finally {
         button.disabled = false;
       }
     }
 
+    document.getElementById('loginButton').addEventListener('click', signInAndLoad);
     document.getElementById('authorizeButton').addEventListener('click', signInAndLoad);
     document.getElementById('filtersContainer').addEventListener('change', event => {
       const select = event.target.closest('select[data-filter-key]');

@@ -89,10 +89,35 @@ function parseSimpleSheet(values) {
     .map(row => {
       const record = {};
       headers.forEach((header, index) => {
-        if (header) record[header] = String(row[index] ?? '').trim();
+        if (header) {
+          const value = String(row[index] ?? '').trim();
+          record[header] = isPersonalDocumentHeader(header) ? maskPersonalDocument(value) : value;
+        }
       });
       return record;
     });
+}
+
+function isPersonalDocumentHeader(header) {
+  const normalized = header.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return /(^|[^a-z0-9])(cpf|cnpj|rg|cnh|pis|pasep|nis|nit|niss|ctps|rne|crnm|cns|crm|oab|coren|crea|crp|cro|crf|passaporte|titulo de eleitor|titulo eleitoral|identidade|registro geral|carteira de identidade|carteira de trabalho|carteira profissional|cartao sus|cartao nacional de saude|certidao|reservista|documentos?)(?=$|[^a-z0-9])/.test(normalized);
+}
+
+function maskPersonalDocument(value) {
+  const characters = [...value];
+  const identifierPositions = [];
+  characters.forEach((character, index) => {
+    if (/[\p{L}\p{N}]/u.test(character)) identifierPositions.push(index);
+  });
+
+  const hasDigits = /\d/.test(value);
+  if (identifierPositions.length < 5 || (!hasDigits && /\s/.test(value))) return value;
+
+  const visibleFrom = identifierPositions.length - 2;
+  const visiblePositions = new Set(identifierPositions.slice(visibleFrom));
+  return characters
+    .map((character, index) => identifierPositions.includes(index) && !visiblePositions.has(index) ? '*' : character)
+    .join('');
 }
 
 async function readSimpleSheet(spreadsheetId, requestedName, accessToken) {
