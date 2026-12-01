@@ -177,6 +177,15 @@ function maskPersonalDocument(value) {
     .join('');
 }
 
+function isStudentSummaryRow(unit) {
+  const normalized = String(unit)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  return /^(total|subtotal|geral|soma|somatorio)(?:\b|$)/.test(normalized);
+}
+
 async function readSimpleSheet(spreadsheetId, requestedName, accessToken) {
   const titles = await getSheetTitles(spreadsheetId, accessToken);
   const sheetName = titles.includes(requestedName) ? requestedName : titles[0];
@@ -203,7 +212,7 @@ async function readStudents(accessToken) {
     if (!data.length) return;
     for (let rowIndex = 2; rowIndex < data.length; rowIndex++) {
       const unidade = String(data[rowIndex][0] || '').trim();
-      if (!unidade) continue;
+      if (!unidade || isStudentSummaryRow(unidade)) continue;
 
       for (let column = 1; column < data[0].length - 3; column += 2) {
         const titulo = String(data[0][column] || data[0][column - 1] || '')
