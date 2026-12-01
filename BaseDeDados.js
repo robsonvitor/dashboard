@@ -1,4 +1,5 @@
 const SPREADSHEET_IDS = {
+  AUTORIZADOS: '19lwjLPzwzWwGbrlMUtu0-QqNUYp47ns_QBZg1wryZKQ',
   ALUNOS: '1TVkq7hn1BN1Es66Ztt3OyxQUriA3JunwxNflg-_j8xY',
   SERVIDORES: '1T8MKUlJMe4nLKL8KuzHGZk0kgfHBEu9nrS7Cfa7zmYA',
   ESTAGIARIOS: '1iplln-veJP83ucyXXPkZD8JrVFqGxuXPoJBL2BPHN78',
@@ -70,8 +71,7 @@ async function getSheetTitles(spreadsheetId, accessToken) {
   return sheetTitlesCache.get(spreadsheetId);
 }
 
-async function getSheetValues(spreadsheetId, sheetName, accessToken, valueRenderOption = 'FORMATTED_VALUE') {
-  const range = `'${sheetName.replace(/'/g, "''")}'!A:ZZ`;
+async function getValuesInRange(spreadsheetId, range, accessToken, valueRenderOption = 'FORMATTED_VALUE') {
   const params = new URLSearchParams({
     valueRenderOption,
     majorDimension: 'ROWS'
@@ -79,6 +79,63 @@ async function getSheetValues(spreadsheetId, sheetName, accessToken, valueRender
   const url = `${GOOGLE_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?${params}`;
   const data = await readApiResponse(await queuedFetch(url, accessToken));
   return data.values || [];
+}
+
+async function getSheetValues(spreadsheetId, sheetName, accessToken, valueRenderOption = 'FORMATTED_VALUE') {
+  const range = `'${sheetName.replace(/'/g, "''")}'!A:ZZ`;
+  return getValuesInRange(spreadsheetId, range, accessToken, valueRenderOption);
+}
+
+function columnName(index) {
+  let number = index + 1;
+  let name = '';
+  while (number > 0) {
+    const remainder = (number - 1) % 26;
+    name = String.fromCharCode(65 + remainder) + name;
+    number = Math.floor((number - 1) / 26);
+  }
+  return name;
+}
+
+function isEmailHeader(header) {
+  const normalized = String(header ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  return normalized === 'email' || normalized === 'emailinstitucional';
+}
+
+async function isEmailAuthorized(email, accessToken) {
+  const spreadsheetId = SPREADSHEET_IDS.AUTORIZADOS;
+  const sheetTitles = await getSheetTitles(spreadsheetId, accessToken);
+  if (!sheetTitles.length) {
+    throw new Error('A planilha de autorização não contém abas.');
+  }
+
+  const emailColumnsBySheet = await Promise.all(sheetTitles.map(async sheetName => {
+    const escapedName = `'${sheetName.replace(/'/g, "''")}'`;
+    const headerRows = await getValuesInRange(spreadsheetId, `${escapedName}!A1:ZZ1`, accessToken);
+    return (headerRows[0] || [])
+      .map((header, index) => isEmailHeader(header) ? index : -1)
+      .filter(index => index >= 0)
+      .map(index => ({ sheetName: escapedName, column: columnName(index) }));
+  }));
+  const emailColumns = emailColumnsBySheet.flat();
+  if (!emailColumns.length) {
+    throw new Error('Não foi encontrada uma coluna "E-mail" ou "E-mail institucional" na primeira linha da planilha de autorização.');
+  }
+
+  const allowedEmails = await Promise.all(emailColumns.map(async ({ sheetName, column }) => {
+    const values = await getValuesInRange(
+      spreadsheetId,
+      `${sheetName}!${column}2:${column}`,
+      accessToken
+    );
+    return values.flat().map(value => String(value ?? '').trim().toLowerCase());
+  }));
+  const normalizedEmail = String(email ?? '').trim().toLowerCase();
+  return allowedEmails.flat().includes(normalizedEmail);
 }
 
 function parseSimpleSheet(values) {
@@ -227,4 +284,4 @@ async function loadDashboardData(tab, accessToken) {
   }
 }
 
-export { loadDashboardData };
+export { isEmailAuthorized, loadDashboardData };
