@@ -9,6 +9,11 @@ const SPREADSHEET_IDS = {
 };
 
 const GOOGLE_API_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
+const STUDENT_MONTHS = [
+  'JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO',
+  'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'
+];
+const STUDENT_TOTAL_SHEET = 'TOTAL E GRÁFICOS';
 const MAX_CONCURRENT_REQUESTS = 3;
 const requestQueue = [];
 const sheetTitlesCache = new Map();
@@ -186,6 +191,160 @@ function isStudentSummaryRow(unit) {
   return /^(total|subtotal|geral|soma|somatorio)(?:\b|$)/.test(normalized);
 }
 
+function normalizeStudentHeader(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function classifyStudentStage(title) {
+  const normalized = normalizeStudentHeader(title);
+  const earlyChildhood = new Set([
+    'bercariointegral',
+    'preescolaimatutino',
+    'preescolaivespertino',
+    'preescolaiimatutino',
+    'preescolaiivespertino'
+  ]);
+  if (earlyChildhood.has(normalized) || /^maternali{2,4}ntegral$/.test(normalized) ||
+      normalized === 'educacaoinfantil') {
+    return 'Educação Infantil';
+  }
+
+  const elementarySchool = new Set([
+    '1anomatutino',
+    '1anovespertino',
+    '2anomatutino',
+    '2anovespertino',
+    '3anomatutino',
+    '3anovespertino',
+    '4anomatutino',
+    '4anovespertino',
+    '5anomatutino',
+    '5anovespertino',
+    '6ano',
+    '7ano',
+    '8ano',
+    '9ano',
+    'eja',
+    'eja1ao4periodo',
+    'ensinofundamental'
+  ]);
+  return elementarySchool.has(normalized) ? 'Ensino Fundamental' : '';
+}
+
+function parseStudentCount(value) {
+  const count = Number(value);
+  return Number.isFinite(count) ? count : 0;
+}
+
+function parseFlatStudentSheet(data, sheetName) {
+  if (data.length < 2) return null;
+  const headers = data[0].map(normalizeStudentHeader);
+  const findColumn = (...patterns) => headers.findIndex(header =>
+    patterns.some(pattern => pattern.test(header))
+  );
+  const columns = {
+    unidade: findColumn(/(unidade|escola|cemei|nomedaunidade)/),
+    etapa: findColumn(/^(etapa|segmento|nivel|etapadeensino)$/),
+    serie: findColumn(/(serie|ano)/),
+    turno: findColumn(/turno/),
+    turmas: findColumn(/(turmas|quantidadeturmas|qtdturmas|numerodeturmas)/),
+    alunos: findColumn(/(alunos|quantidadedealunos|qtdalunos|numerodealunos|alunosmatriculados)/)
+  };
+  if (columns.unidade < 0 || columns.turmas < 0 || columns.alunos < 0) return null;
+
+  const rows = data.slice(1).flatMap(row => {
+    const unidade = String(row[columns.unidade] ?? '').trim();
+    if (!unidade) return [];
+    const etapaValue = columns.etapa >= 0 ? String(row[columns.etapa] ?? '').trim() : '';
+    const serie = columns.serie >= 0
+      ? String(row[columns.serie] ?? '').trim()
+      : etapaValue || 'Total';
+    const turno = columns.turno >= 0 ? String(row[columns.turno] ?? '').trim() : '';
+    const etapa = classifyStudentStage(etapaValue) || classifyStudentStage(`${serie} ${turno}`);
+    if (!etapa) return [];
+    const alunos = parseStudentCount(row[columns.alunos]);
+    const turmas = parseStudentCount(row[columns.turmas]);
+    if (alunos <= 0 && turmas <= 0) return [];
+    return [{
+      mes: sheetName,
+      unidade,
+      etapa,
+      serie,
+      turno: turno || 'Integral/Outros',
+      turmas,
+      alunos
+    }];
+  });
+  const detailRows = rows.filter(row => !isStudentSummaryRow(row.unidade));
+  return detailRows.length ? detailRows : rows;
+}
+
+function parseStudentMatrix(data, sheetName) {
+  let groups = [];
+  let headerRowIndex = -1;
+  for (let rowIndex = 0; rowIndex < Math.min(3, data.length); rowIndex++) {
+    const rowGroups = [];
+    data[rowIndex].forEach((value, column) => {
+      const title = String(value ?? '').replace(/\s+/g, ' ').trim();
+      const etapa = classifyStudentStage(title);
+      if (etapa) rowGroups.push({ title, etapa, column });
+    });
+    if (rowGroups.length > groups.length) {
+      groups = rowGroups;
+      headerRowIndex = rowIndex;
+    }
+  }
+  if (!groups.length) return null;
+
+  let unidadeColumn = 0;
+  for (let rowIndex = 0; rowIndex <= headerRowIndex; rowIndex++) {
+    const column = data[rowIndex].findIndex(value =>
+      /(unidade|escola|cemei)/.test(normalizeStudentHeader(value))
+    );
+    if (column >= 0) {
+      unidadeColumn = column;
+      break;
+    }
+  }
+
+  const details = [];
+  const summaries = [];
+  for (let rowIndex = headerRowIndex + 2; rowIndex < data.length; rowIndex++) {
+    const unidade = String(data[rowIndex][unidadeColumn] ?? '').trim();
+    if (!unidade) continue;
+
+    for (const { title, etapa, column } of groups) {
+      const turmas = parseStudentCount(data[rowIndex][column]);
+      const alunos = parseStudentCount(data[rowIndex][column + 1]);
+      if (alunos <= 0 && turmas <= 0) continue;
+
+      let turno = 'Integral/Outros';
+      let serie = title;
+      if (/matutino/i.test(title)) {
+        turno = 'Matutino';
+        serie = title.replace(/matutino/i, '').trim();
+      } else if (/vespertino/i.test(title)) {
+        turno = 'Vespertino';
+        serie = title.replace(/vespertino/i, '').trim();
+      } else if (/integral/i.test(title)) {
+        turno = 'Integral';
+        serie = title.replace(/integral/i, '').trim();
+      } else if (/eja/i.test(title)) {
+        turno = 'Noturno';
+        serie = 'EJA';
+      }
+      const record = { mes: sheetName, unidade, etapa, serie, turno, turmas, alunos };
+      if (isStudentSummaryRow(unidade)) summaries.push(record);
+      else details.push(record);
+    }
+  }
+  return details.length ? details : summaries;
+}
+
 async function readSimpleSheet(spreadsheetId, requestedName, accessToken) {
   const titles = await getSheetTitles(spreadsheetId, accessToken);
   const sheetName = titles.includes(requestedName) ? requestedName : titles[0];
@@ -195,59 +354,47 @@ async function readSimpleSheet(spreadsheetId, requestedName, accessToken) {
   return parseSimpleSheet(await getSheetValues(spreadsheetId, sheetName, accessToken));
 }
 
-async function readStudents(accessToken) {
-  const months = [
-    'JANEIRO', 'FEVEREIRO', 'MARÇO', 'ABRIL', 'MAIO', 'JUNHO',
-    'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'
-  ];
+async function getStudentSheetOptions(accessToken) {
   const titles = await getSheetTitles(SPREADSHEET_IDS.ALUNOS, accessToken);
-  const availableMonths = months.filter(month => titles.includes(month));
-  const monthData = await Promise.all(availableMonths.map(async mes => ({
-    mes,
-    data: await getSheetValues(SPREADSHEET_IDS.ALUNOS, mes, accessToken, 'UNFORMATTED_VALUE')
-  })));
-  const result = [];
-
-  monthData.forEach(({ mes, data }) => {
-    if (!data.length) return;
-    for (let rowIndex = 2; rowIndex < data.length; rowIndex++) {
-      const unidade = String(data[rowIndex][0] || '').trim();
-      if (!unidade || isStudentSummaryRow(unidade)) continue;
-
-      for (let column = 1; column < data[0].length - 3; column += 2) {
-        const titulo = String(data[0][column] || data[0][column - 1] || '')
-          .replace(/\s+/g, ' ')
-          .trim();
-        const turmas = Number(data[rowIndex][column]) || 0;
-        const alunos = Number(data[rowIndex][column + 1]) || 0;
-        if (alunos <= 0 && turmas <= 0) continue;
-
-        let turno = 'Integral/Outros';
-        let serie = titulo;
-        if (titulo.includes('Matutino')) {
-          turno = 'Matutino';
-          serie = titulo.replace('Matutino', '').trim();
-        } else if (titulo.includes('Vespertino')) {
-          turno = 'Vespertino';
-          serie = titulo.replace('Vespertino', '').trim();
-        } else if (titulo.includes('Integral')) {
-          turno = 'Integral';
-          serie = titulo.replace('Integral', '').trim();
-        } else if (titulo.includes('EJA')) {
-          turno = 'Noturno';
-          serie = 'EJA';
-        }
-        result.push({ mes, unidade, serie, turno, turmas, alunos });
-      }
-    }
-  });
-  return result;
+  const monthSheets = STUDENT_MONTHS.filter(month => titles.includes(month));
+  if (titles.includes(STUDENT_TOTAL_SHEET)) {
+    monthSheets.push(STUDENT_TOTAL_SHEET);
+  }
+  if (!monthSheets.length) {
+    throw new Error('Não foram encontradas abas mensais nem a aba "TOTAL E GRÁFICOS" na planilha de alunos.');
+  }
+  return monthSheets;
 }
 
-async function loadDashboardData(tab, accessToken) {
+async function readStudents(accessToken, sheetName) {
+  const availableSheets = await getStudentSheetOptions(accessToken);
+  if (!availableSheets.includes(sheetName)) {
+    throw new Error(`A aba "${sheetName}" não está disponível na planilha de alunos.`);
+  }
+  const data = await getSheetValues(
+    SPREADSHEET_IDS.ALUNOS,
+    sheetName,
+    accessToken,
+    'UNFORMATTED_VALUE'
+  );
+  if (!data.length) return [];
+  const flatRows = parseFlatStudentSheet(data, sheetName);
+  if (flatRows) return flatRows;
+  const matrixRows = parseStudentMatrix(data, sheetName);
+  if (matrixRows) return matrixRows;
+  if (data.length > 1 && data.slice(1).some(row => row.some(value => String(value ?? '').trim()))) {
+    throw new Error(`A aba "${sheetName}" contém dados, mas o formato de alunos não foi reconhecido.`);
+  }
+  return [];
+}
+
+async function loadDashboardData(tab, accessToken, studentSheet) {
   switch (tab) {
     case 'alunos':
-      return { alunos: await readStudents(accessToken) };
+      if (!studentSheet) {
+        throw new Error('Selecione uma aba mensal ou "TOTAL E GRÁFICOS" para carregar os alunos.');
+      }
+      return { alunos: await readStudents(accessToken, studentSheet) };
     case 'servidores': {
       const [ativos, desligados] = await Promise.all([
         readSimpleSheet(SPREADSHEET_IDS.SERVIDORES, 'ATIVOS', accessToken),
@@ -293,4 +440,4 @@ async function loadDashboardData(tab, accessToken) {
   }
 }
 
-export { isEmailAuthorized, loadDashboardData };
+export { getStudentSheetOptions, isEmailAuthorized, loadDashboardData };

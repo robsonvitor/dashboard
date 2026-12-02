@@ -72,7 +72,7 @@
     </p>
     <!-- Barra de Ações e Busca -->
     <div class="flex flex-wrap justify-between items-center gap-4 mb-6">
-      <h2 id="sectionTitle" class="text-2xl font-bold text-slate-800">Planilha Mensal — Número de Alunos 2026</h2>
+      <h2 id="sectionTitle" class="text-2xl font-bold text-slate-800">Alunos e Turmas — Dados por Aba</h2>
       <div class="flex gap-2">
         <input type="text" id="globalSearch" onkeyup="renderCurrentTab()" placeholder="Pesquisar por nome, unidade, cargo..." class="px-3 py-2 border border-slate-300 rounded-lg text-sm w-64 focus:outline-none focus:border-blue-600">
         <button onclick="clearFilters()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-lg text-sm font-medium">Limpar Filtros</button>
@@ -110,7 +110,7 @@
   </div>
 
   <script type="module">
-    import { isEmailAuthorized, loadDashboardData } from './BaseDeDados.js';
+    import { getStudentSheetOptions, isEmailAuthorized, loadDashboardData } from './BaseDeDados.js';
 
     // Configure um OAuth Client ID do tipo Aplicativo da Web no Google Cloud.
     const GOOGLE_OAUTH_CLIENT_ID = '64923297243-f5dkr8ol704aetsu7t6diujc7gel32ss.apps.googleusercontent.com';
@@ -119,20 +119,24 @@
     let accessToken = '';
     let signedInEmail = '';
     let authGeneration = 0;
+    let studentSheetOptions = [];
+    let selectedStudentSheet = '';
     const loadedTabs = new Set();
     const loadingTabs = new Map();
+    const studentDataCache = new Map();
     let currentTab = 'alunos';
     let activeFilters = {}; // { campo: Set([valores]) }
     let chart1Instance = null, chart2Instance = null;
 
     const TAB_CONFIG = {
       alunos: {
-        title: 'Planilha Mensal — Número de Alunos e Turmas (2026)',
+        title: 'Alunos e Turmas — Dados por Aba',
         filters: [
-          { key: 'mes', label: '1º Passo: Mês de Referência' },
-          { key: 'serie', label: '2º Passo: Etapa / Série / Ano (Clique em "2º ano" para ver toda a rede)' },
-          { key: 'turno', label: '3º Passo: Turno (Combine com a série acima, ex: "Matutino")' },
-          { key: 'unidade', label: '4º Passo: Unidade Escolar / CEMEI' }
+          { key: 'mes', label: '1º Passo: Aba da Planilha (mês ou total)' },
+          { key: 'etapa', label: '2º Passo: Etapa de Ensino' },
+          { key: 'serie', label: '3º Passo: Série / Ano' },
+          { key: 'turno', label: '4º Passo: Turno' },
+          { key: 'unidade', label: '5º Passo: Unidade Escolar / CEMEI' }
         ]
       },
       servidores: {
@@ -182,7 +186,9 @@
 
     function switchTab(tab) {
       currentTab = tab;
-      activeFilters = tab === 'alunos' ? { mes: new Set(['NOVEMBRO']) } : {};
+      activeFilters = tab === 'alunos' && selectedStudentSheet
+        ? { mes: new Set([selectedStudentSheet]) }
+        : {};
       document.getElementById('globalSearch').value = '';
       document.querySelectorAll('nav button').forEach(b => b.classList.remove('tab-active', 'text-blue-800'));
       document.getElementById('tab-' + tab).classList.add('tab-active');
@@ -192,13 +198,23 @@
     }
 
     function setFilter(key, val) {
+      if (currentTab === 'alunos' && key === 'mes') {
+        if (!val || !studentSheetOptions.includes(val)) return;
+        selectedStudentSheet = val;
+        activeFilters = { ...activeFilters, mes: new Set([val]) };
+        renderCurrentTab();
+        if (accessToken) ensureTabLoaded('alunos');
+        return;
+      }
       if (val) activeFilters[key] = new Set([val]);
       else delete activeFilters[key];
       renderCurrentTab();
     }
 
     function clearFilters() {
-      activeFilters = currentTab === 'alunos' ? { mes: new Set(['NOVEMBRO']) } : {};
+      activeFilters = currentTab === 'alunos' && selectedStudentSheet
+        ? { mes: new Set([selectedStudentSheet]) }
+        : {};
       document.getElementById('globalSearch').value = '';
       renderCurrentTab();
     }
@@ -221,9 +237,13 @@
       // 2. Renderiza os filtros como listas suspensas
       const fContainer = document.getElementById('filtersContainer');
       fContainer.innerHTML = cfg.filters.map((f, index) => {
-        const uniqueVals = [...new Set(rawData.map(r => String(r[f.key] || '').trim()).filter(Boolean))];
+        const uniqueVals = currentTab === 'alunos' && f.key === 'mes'
+          ? studentSheetOptions
+          : [...new Set(rawData.map(r => String(r[f.key] || '').trim()).filter(Boolean))];
         const selectedSet = activeFilters[f.key] || new Set();
-        const selectedValue = selectedSet.values().next().value || '';
+        const selectedValue = f.key === 'mes'
+          ? selectedStudentSheet
+          : selectedSet.values().next().value || '';
         const optionsHtml = uniqueVals.map(value => {
           const selected = selectedValue === value ? ' selected' : '';
           return `<option value="${escapeHtml(value)}"${selected}>${escapeHtml(value)}</option>`;
@@ -231,7 +251,7 @@
         return `<div>
           <label for="filter-${index}" class="block text-xs font-bold text-slate-500 uppercase tracking-wider mb-1.5">${escapeHtml(f.label)}</label>
           <select id="filter-${index}" data-filter-key="${escapeHtml(f.key)}" class="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm text-slate-700 focus:outline-none focus:border-blue-600">
-            <option value=""${selectedValue ? '' : ' selected'}>Todos</option>
+            ${f.key === 'mes' && currentTab === 'alunos' ? '' : `<option value=""${selectedValue ? '' : ' selected'}>Todos</option>`}
             ${optionsHtml}
           </select>
         </div>`;
@@ -287,9 +307,12 @@
       authGeneration++;
       accessToken = '';
       signedInEmail = '';
+      studentSheetOptions = [];
+      selectedStudentSheet = '';
       DB = {};
       loadedTabs.clear();
       loadingTabs.clear();
+      studentDataCache.clear();
       document.getElementById('userBadge').textContent = 'Acesso não autorizado';
       document.getElementById('loginScreen').hidden = false;
       document.getElementById('dashboardApp').hidden = true;
@@ -299,44 +322,68 @@
     }
 
     function ensureTabLoaded(tab) {
-      if (loadedTabs.has(tab)) {
+      const sheet = tab === 'alunos' ? selectedStudentSheet : '';
+      if (tab === 'alunos' && !sheet) {
+        setStatus('Selecione uma aba de dados de alunos para carregar.', true);
+        return Promise.resolve();
+      }
+      const loadKey = tab === 'alunos' ? `alunos:${sheet}` : tab;
+      if (tab === 'alunos' && studentDataCache.has(sheet)) {
+        DB.alunos = studentDataCache.get(sheet);
+        if (currentTab === tab) {
+          setDashboardLoading(false);
+          setStatus('');
+          renderCurrentTab();
+        }
+        return Promise.resolve();
+      }
+      if (loadedTabs.has(loadKey)) {
         if (currentTab === tab) setDashboardLoading(false);
         return Promise.resolve();
       }
-      if (loadingTabs.has(tab)) {
+      if (loadingTabs.has(loadKey)) {
         if (currentTab === tab) setDashboardLoading(true);
-        return loadingTabs.get(tab);
+        return loadingTabs.get(loadKey);
       }
 
-      setStatus(`Carregando dados de ${TAB_CONFIG[tab].title}...`);
+      const sheetDescription = tab === 'alunos' ? ` da aba "${sheet}"` : '';
+      setStatus(`Carregando dados${sheetDescription}...`);
       if (currentTab === tab) setDashboardLoading(true);
       const requestGeneration = authGeneration;
       let loading;
-      loading = loadDashboardData(tab, accessToken)
+      loading = loadDashboardData(tab, accessToken, sheet || undefined)
         .then(data => {
           if (requestGeneration !== authGeneration) return;
-          Object.assign(DB, data);
-          loadedTabs.add(tab);
+          if (tab === 'alunos') {
+            studentDataCache.set(sheet, data.alunos);
+            if (selectedStudentSheet === sheet) DB.alunos = data.alunos;
+          } else {
+            Object.assign(DB, data);
+          }
+          loadedTabs.add(loadKey);
           if (currentTab === tab) {
-            setDashboardLoading(false);
-            setStatus('');
-            renderCurrentTab();
+            if (tab !== 'alunos' || selectedStudentSheet === sheet) {
+              setDashboardLoading(false);
+              setStatus('');
+              renderCurrentTab();
+            }
           }
         })
         .catch(error => {
-          if (requestGeneration === authGeneration && currentTab === tab) {
+          if (requestGeneration === authGeneration && currentTab === tab &&
+              (tab !== 'alunos' || selectedStudentSheet === sheet)) {
             setDashboardLoading(false);
             setStatus(`Não foi possível carregar os dados: ${error.message}`, true);
           }
         })
         .finally(() => {
-          if (loadingTabs.get(tab) === loading) loadingTabs.delete(tab);
+          if (loadingTabs.get(loadKey) === loading) loadingTabs.delete(loadKey);
         });
-      loadingTabs.set(tab, loading);
+      loadingTabs.set(loadKey, loading);
       return loading;
     }
 
-    function requestGoogleAccessToken() {
+    function requestGoogleAccessToken(prompt = 'select_account') {
       return new Promise((resolve, reject) => {
         if (!window.google?.accounts?.oauth2) {
           reject(new Error('O serviço de autenticação do Google não carregou. Atualize a página e tente novamente.'));
@@ -354,12 +401,17 @@
           },
           error_callback: error => reject(new Error(error.message || 'Falha ao autenticar com o Google.'))
         });
-        tokenClient.requestAccessToken({ prompt: 'select_account' });
+        tokenClient.requestAccessToken({ prompt });
       });
     }
 
-    async function signInAndLoad(event) {
-      const button = event.currentTarget;
+    function defaultStudentSheet(options) {
+      return [...options].reverse().find(sheet => sheet !== 'TOTAL E GRÁFICOS')
+        || options.find(sheet => sheet === 'TOTAL E GRÁFICOS')
+        || '';
+    }
+
+    async function signInAndLoad(button, suppliedAccessToken = '') {
       button.disabled = true;
       button.textContent = 'Autenticando...';
       const loginMessage = document.getElementById('loginMessage');
@@ -368,7 +420,7 @@
         if (GOOGLE_OAUTH_CLIENT_ID.startsWith('YOUR_')) {
           throw new Error('Configure GOOGLE_OAUTH_CLIENT_ID no index.html antes de usar o painel.');
         }
-        const newAccessToken = await requestGoogleAccessToken();
+        const newAccessToken = suppliedAccessToken || await requestGoogleAccessToken();
         const response = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
           headers: { Authorization: `Bearer ${newAccessToken}` }
         });
@@ -392,7 +444,16 @@
           DB = {};
           loadedTabs.clear();
           loadingTabs.clear();
+          studentDataCache.clear();
         }
+        studentSheetOptions = await getStudentSheetOptions(newAccessToken);
+        if (!studentSheetOptions.includes(selectedStudentSheet)) {
+          selectedStudentSheet = defaultStudentSheet(studentSheetOptions);
+        }
+        activeFilters = currentTab === 'alunos' && selectedStudentSheet
+          ? { mes: new Set([selectedStudentSheet]) }
+          : activeFilters;
+        if (currentTab === 'alunos') renderCurrentTab();
         accessToken = newAccessToken;
         signedInEmail = email;
         document.getElementById('userBadge').textContent = `Logado: ${email}`;
@@ -401,9 +462,15 @@
         const headerButton = document.getElementById('authorizeButton');
         headerButton.hidden = false;
         headerButton.textContent = 'Atualizar dados';
-        setStatus('Autenticado. Os dados serão carregados sob demanda ao abrir cada aba.');
-        loadedTabs.delete(currentTab);
-        delete DB[currentTab];
+        setStatus('Acesso autorizado. Os dados serão carregados sob demanda ao abrir cada aba.');
+        if (currentTab === 'alunos') {
+          studentDataCache.delete(selectedStudentSheet);
+          loadedTabs.delete(`alunos:${selectedStudentSheet}`);
+          delete DB.alunos;
+        } else {
+          loadedTabs.delete(currentTab);
+          delete DB[currentTab];
+        }
         await ensureTabLoaded(currentTab);
       } catch (error) {
         setStatus(error.message, true);
@@ -415,8 +482,12 @@
       }
     }
 
-    document.getElementById('loginButton').addEventListener('click', signInAndLoad);
-    document.getElementById('authorizeButton').addEventListener('click', signInAndLoad);
+    document.getElementById('loginButton').addEventListener('click', event => {
+      signInAndLoad(event.currentTarget);
+    });
+    document.getElementById('authorizeButton').addEventListener('click', event => {
+      signInAndLoad(event.currentTarget);
+    });
     document.getElementById('filtersContainer').addEventListener('change', event => {
       const select = event.target.closest('select[data-filter-key]');
       if (select) setFilter(select.dataset.filterKey, select.value);
@@ -427,9 +498,30 @@
     window.clearFilters = clearFilters;
     window.renderCurrentTab = renderCurrentTab;
 
-    // Pré-seleciona o mês mais recente para evitar somar os 12 meses.
-    activeFilters.mes = new Set(['NOVEMBRO']);
     renderCurrentTab();
+    const restoreAuthorizedSession = async () => {
+      const button = document.getElementById('loginButton');
+      button.disabled = true;
+      button.textContent = 'Verificando sessão institucional...';
+      try {
+        if (!GOOGLE_OAUTH_CLIENT_ID.startsWith('YOUR_')) {
+          const existingToken = await requestGoogleAccessToken('');
+          await signInAndLoad(button, existingToken);
+        }
+      } catch {
+        document.getElementById('loginMessage').textContent = '';
+      } finally {
+        button.disabled = false;
+        if (document.getElementById('loginScreen').hidden === false) {
+          button.textContent = 'Entrar com conta institucional';
+        }
+      }
+    };
+    if (document.readyState === 'complete') {
+      restoreAuthorizedSession();
+    } else {
+      window.addEventListener('load', restoreAuthorizedSession, { once: true });
+    }
 
     function renderKPIsAndCharts(rows) {
       const kpiBox = document.getElementById('kpiContainer');
@@ -442,7 +534,7 @@
           + makeKpi('Total de Turmas', totTurmas.toLocaleString('pt-BR'), 'indigo')
           + makeKpi('Média Alunos/Turma', media, 'emerald')
           + makeKpi('Unidades Atendidas', unidades, 'amber');
-        updateChart('chart1', 'Alunos por Série / Etapa', groupSum(rows, 'serie', 'alunos'), 'bar');
+        updateChart('chart1', 'Alunos por Etapa de Ensino', groupSum(rows, 'etapa', 'alunos'), 'bar');
         updateChart('chart2', 'Alunos por Turno', groupSum(rows, 'turno', 'alunos'), 'doughnut');
       } else if (currentTab === 'servidores') {
         const ativos = rows.filter(r => r.GRUPO === 'Ativos').length;
